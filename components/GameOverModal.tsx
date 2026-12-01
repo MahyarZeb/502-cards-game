@@ -7,6 +7,8 @@ interface GameOverModalProps {
   gameWinner: string | null;
   pointsGained: number;
   playerName?: string;
+  playerEliminated: boolean;
+  allBotsEliminated: boolean;
   onNextRound: () => void;
   onHome: () => void;
 }
@@ -17,66 +19,73 @@ export default function GameOverModal({
   gameWinner,
   pointsGained,
   playerName = 'Player',
+  playerEliminated,
+  allBotsEliminated,
   onNextRound,
   onHome,
 }: GameOverModalProps) {
-  const isGameOver = Boolean(gameWinner);
-  const didPlayerWin = gameWinner === playerName || gameWinner === 'Player';
+  const playerWonGame =
+    allBotsEliminated || gameWinner === playerName || gameWinner === 'Player';
+  // Player elimination always ends the game for the human.
+  const playerLost = playerEliminated && !playerWonGame;
+  const isFinal = playerWonGame || playerLost || Boolean(gameWinner);
+  const roundWinnerIsPlayer = winner === playerName || winner === 'Player';
+
+  let eyebrow = 'Round Over';
+  let title = 'Round Over';
+  let subtitle = `${roundWinnerIsPlayer ? 'You' : winner} won the round`;
+
+  if (playerWonGame) {
+    eyebrow = 'Game Over';
+    title = 'You Win!';
+    subtitle = 'You are the last player under 502';
+  } else if (playerLost) {
+    eyebrow = 'Game Over';
+    title = 'You Lose';
+    subtitle = 'You hit 502 points and were eliminated';
+  } else if (gameWinner) {
+    eyebrow = 'Game Over';
+    title = 'Game Over';
+    subtitle = `${gameWinner} is the last player under 502`;
+  }
 
   return (
     <Modal visible={visible} transparent animationType="fade">
       <View style={styles.backdrop}>
-        {!isGameOver && (
-          <RoundCelebration
-            visible
-          />
-        )}
+        {!isFinal && <RoundCelebration visible />}
         <View style={styles.modal}>
-          
-          <Text style={styles.eyebrow}>
-            {isGameOver ? 'Game Over' : 'Round Over'}
-          </Text>
-          
-          <Text style={styles.title}>
-            {isGameOver
-              ? didPlayerWin
-                ? 'You Win! You are the last player under 502.'
-                : `${gameWinner} wins the game! You hit 502 points.`
-              : winner === playerName || winner === 'Player'
-                ? `You won the round!`
-                : `${winner} won the round!`}
-          </Text>
+          <Text style={styles.eyebrow}>{eyebrow}</Text>
+          <Text style={styles.title}>{title}</Text>
+          <Text style={styles.detail}>{subtitle}</Text>
 
-          {!isGameOver && (
-            <Text style={styles.detail}>
-              {winner === playerName || winner === 'Player' ? 'You' : 'They'} scored {pointsGained} points this round.
-            </Text>
+          {!isFinal && (
+            <Text style={styles.detail}>You gained {pointsGained} points this round.</Text>
           )}
 
-          <Pressable
-            style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
-            onPress={isGameOver ? onHome : onNextRound}
-          >
-            <Text style={styles.primaryText}>
-              {isGameOver ? 'Return to Home' : 'Next Round'}
-            </Text>
-          </Pressable>
-
-          {!isGameOver && (
+          {!isFinal && (
             <Pressable
-              style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
-              onPress={onHome}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+              onPress={onNextRound}
             >
-              <Text style={styles.secondaryText}>Exit Game</Text>
+              <Text style={styles.primaryText}>Next Round</Text>
             </Pressable>
           )}
 
+          <Pressable
+            style={({ pressed }) =>
+              isFinal
+                ? [styles.primaryButton, pressed && styles.pressed]
+                : [styles.secondaryButton, pressed && styles.pressed]
+            }
+            onPress={onHome}
+          >
+            <Text style={isFinal ? styles.primaryText : styles.secondaryText}>Return Home</Text>
+          </Pressable>
         </View>
       </View>
     </Modal>
   );
 }
-
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.72)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   modal: { width: '100%', maxWidth: 420, borderRadius: 20, backgroundColor: '#FFFFFF', padding: 24, alignItems: 'center' },

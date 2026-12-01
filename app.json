@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "502 Card Game",
+    "slug": "502-game",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "cardgame502",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "web": { "bundler": "metro", "output": "static" },
+    "plugins": ["expo-router"]
+  }
+}

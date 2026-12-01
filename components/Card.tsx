@@ -17,6 +17,8 @@ interface CardProps {
   isPlayable?: boolean;
   compact?: boolean;
   glow?: boolean;
+  /** Greys the card out. Only applied when explicitly true. */
+  disabled?: boolean;
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -28,6 +30,7 @@ export default function Card({
   isPlayable = true,
   compact = false,
   glow = false,
+  disabled: greyedOut = false,
 }: CardProps) {
   const scale = useSharedValue(1);
   const glowScale = useSharedValue(1);
@@ -60,7 +63,7 @@ export default function Card({
   }, [glow, glowScale]);
 
   const animatedStyle = useAnimatedStyle(() => ({
-    opacity: entranceOpacity.value * (isPlayable ? 1 : 0.48),
+    opacity: entranceOpacity.value * (greyedOut ? 0.48 : 1),
     transform: [
       { translateY: entranceY.value },
       { scale: entranceScale.value * scale.value * glowScale.value },
@@ -78,7 +81,7 @@ export default function Card({
       style={[
         styles.card,
         compact && styles.compact,
-        !isPlayable && styles.disabled,
+        greyedOut && styles.disabled,
         glow && styles.glow,
         animatedStyle,
       ]}

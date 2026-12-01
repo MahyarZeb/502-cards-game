@@ -11,13 +11,17 @@ export interface GameState {
   botEliminated: boolean[];
   eliminatedPlayers: string[];
   discardPile: Card[];
+  /** Single shared draw pile used by every player. */
   drawPile: Card[];
-  drawPiles: Record<string, Card[]>;
   currentTurn: PlayerRef;
   pendingPenalty: PendingPenalty;
   penaltyAmount: number;
   namedSuit: string | null;
   roundWinner: string | null;
+  /** Incremented on every play/draw so the UI can react to same-player turns. */
+  turnCounter: number;
+  /** Set (to 'player' or 'Bot N') when an 8 auto-skipped a player this action. */
+  lastAutoSkip?: string;
 }
 
 export interface RoundEliminationResult {
@@ -28,11 +32,46 @@ export interface RoundEliminationResult {
   gameWinner: string | null;
 }
 
+/** Cards that may not be flipped as the neutral start card. */
+function isForbiddenStartCard(card: Card): boolean {
+  return (
+    card.value === '2' ||
+    card.value === 'J' ||
+    card.value === '8' ||
+    (card.value === 'A' && card.suit === 'spades') ||
+    (card.value === '7' && card.suit === 'hearts')
+  );
+}
+
+function refName(ref: PlayerRef): string {
+  return ref === 'player' ? 'player' : `Bot ${ref + 1}`;
+}
+
+/**
+ * Takes `amount` cards from the shared draw pile. If the pile is too small,
+ * the discard pile (minus its top card) is shuffled into the draw pile first.
+ */
+function takeCards(
+  drawPile: Card[],
+  discardPile: Card[],
+  amount: number,
+): { cards: Card[]; drawPile: Card[]; discardPile: Card[] } {
+  let pile = [...drawPile];
+  let discard = discardPile;
+  if (pile.length < amount && discard.length > 1) {
+    const top = discard[discard.length - 1];
+    pile = [...pile, ...shuffleDeck(discard.slice(0, -1))];
+    discard = [top];
+  }
+  const cards = pile.slice(0, amount);
+  return { cards, drawPile: pile.slice(cards.length), discardPile: discard };
+}
+
 export function startGame(botCount = 2, previousState?: GameState): GameState {
   const deck = shuffleDeck(createDeck());
-  
-  const activeBots = Array.from({ length: botCount }).map((_, i) => 
-    previousState ? !previousState.botEliminated[i] : true
+
+  const activeBots = Array.from({ length: botCount }).map((_, i) =>
+    previousState ? !previousState.botEliminated[i] : true,
   );
   const isPlayerActive = previousState ? !previousState.playerEliminated : true;
 
@@ -46,64 +85,32 @@ export function startGame(botCount = 2, previousState?: GameState): GameState {
     return hand;
   });
 
-  let neutralIndex = currentIndex;
-  // Neutral start: No 2s, Jacks, Aces, 8s, or 7H
-  while (
-    neutralIndex < deck.length &&
-    (
-      deck[neutralIndex].value === 'J' ||
-      deck[neutralIndex].value === '2' ||
-      deck[neutralIndex].value === '8' ||
-      deck[neutralIndex].value === 'A' ||
-      (deck[neutralIndex].value === '7' && deck[neutralIndex].suit === 'hearts')
-    )
-  ) {
-    neutralIndex += 1;
-  }
+  const remaining = deck.slice(currentIndex);
+  let startIndex = remaining.findIndex((card) => !isForbiddenStartCard(card));
+  if (startIndex < 0) startIndex = 0;
+  const startCard = remaining[startIndex];
+  const drawPile = remaining.filter((_, i) => i !== startIndex);
 
-  const topCard = deck[neutralIndex];
-  const discardPile = topCard ? [topCard] : [];
-  
-  const usedIds = new Set([
-    ...playerHand.map((c) => c.id),
-    ...botHands.flatMap((h) => h.map((c) => c.id)),
-    ...(topCard ? [topCard.id] : []),
-  ]);
-  let firstTurn: PlayerRef = isPlayerActive ? 'player' : activeBots.findIndex(b => b);
-
-  const createDrawPile = (owner: string): Card[] =>
-    shuffleDeck(createDeck()).slice(0, 37).map((card, index) => ({
-      ...card,
-      id: `${owner}-draw-${index}-${card.id}`,
-    }));
-
-  const drawPiles: Record<string, Card[]> = {};
-  if (isPlayerActive) {
-    drawPiles.player = createDrawPile('player');
-  }
-  for (let index = 0; index < botCount; index += 1) {
-    if (activeBots[index]) {
-      drawPiles[`Bot ${index + 1}`] = createDrawPile(`Bot-${index + 1}`);
-    }
-  }
-  const firstPlayerKey = firstTurn === 'player' ? 'player' : `Bot ${firstTurn + 1}`;
-  const drawPile = drawPiles[firstPlayerKey];
+  const firstTurn: PlayerRef = isPlayerActive ? 'player' : Math.max(0, activeBots.indexOf(true));
 
   return {
     playerHand,
     botHands,
     botCount,
     playerEliminated: previousState ? previousState.playerEliminated : false,
-    botEliminated: previousState ? [...previousState.botEliminated] : Array.from({ length: botCount }, () => false),
+    botEliminated: previousState
+      ? [...previousState.botEliminated]
+      : Array.from({ length: botCount }, () => false),
     eliminatedPlayers: previousState ? [...previousState.eliminatedPlayers] : [],
-    discardPile,
+    discardPile: [startCard],
     drawPile,
-    drawPiles,
     currentTurn: firstTurn,
     pendingPenalty: null,
     penaltyAmount: 0,
     namedSuit: null,
     roundWinner: null,
+    turnCounter: previousState ? previousState.turnCounter + 1 : 0,
+    lastAutoSkip: undefined,
   };
 }
 
@@ -111,79 +118,72 @@ export function startNewRound(previous: GameState): GameState {
   return startGame(previous.botCount, previous);
 }
 
+/**
+ * Applies elimination after a round. `scores` must already include this
+ * round's points. The round winner is never eliminated. If every candidate
+ * would be eliminated, the lowest-scoring one is spared.
+ */
 export function evaluateRoundEnd(
   scores: Record<string, number>,
   botCount: number,
   playerName: string,
   roundWinner: string | null,
-  previousEliminations: { playerEliminated: boolean; botEliminated: boolean[] }
+  previousEliminations: { playerEliminated: boolean; botEliminated: boolean[] },
 ): RoundEliminationResult {
-  const isPlayerWinner = roundWinner === playerName || roundWinner === 'Player';
-  
-  const playerEliminated =
-    previousEliminations.playerEliminated ||
-    (isPlayerWinner && (scores[playerName] ?? 0) >= 502);
+  type Entry = { name: string; kind: 'player' | number };
 
-  const botEliminated = Array.from({ length: botCount }, (_, index) => {
-    const name = `Bot ${index + 1}`;
-    const isBotWinner = roundWinner === name;
-    return (
-      previousEliminations.botEliminated[index] ||
-      (isBotWinner && (scores[name] ?? 0) >= 502)
-    );
-  });
+  const active: Entry[] = [];
+  if (!previousEliminations.playerEliminated) {
+    active.push({ name: playerName, kind: 'player' });
+  }
+  for (let i = 0; i < botCount; i += 1) {
+    if (!previousEliminations.botEliminated[i]) {
+      active.push({ name: `Bot ${i + 1}`, kind: i });
+    }
+  }
+
+  const isWinner = (entry: Entry) =>
+    entry.name === roundWinner || (entry.kind === 'player' && roundWinner === 'Player');
+  const scoreOf = (entry: Entry) => scores[entry.name] ?? 0;
+
+  // Every active non-winner at or above 502 crosses the line this round.
+  const crossed = active.filter((entry) => !isWinner(entry) && scoreOf(entry) >= 502);
+
+  // If this would eliminate everybody, the lowest score survives.
+  let eliminatedNow = crossed;
+  if (crossed.length > 0 && crossed.length === active.length) {
+    const lowest = [...crossed].sort((a, b) => scoreOf(a) - scoreOf(b))[0];
+    eliminatedNow = crossed.filter((entry) => entry !== lowest);
+  }
+
+  const playerEliminated =
+    previousEliminations.playerEliminated || eliminatedNow.some((e) => e.kind === 'player');
+  const botEliminated = Array.from(
+    { length: botCount },
+    (_, i) => previousEliminations.botEliminated[i] || eliminatedNow.some((e) => e.kind === i),
+  );
+
+  // Highest score is eliminated first (gets the worst placement).
+  const newlyEliminatedNames = [...eliminatedNow]
+    .sort((a, b) => scoreOf(b) - scoreOf(a))
+    .map((e) => e.name);
 
   const eliminatedPlayers: string[] = [
     ...(previousEliminations.playerEliminated ? [playerName] : []),
     ...previousEliminations.botEliminated
-      .map((eliminated, index) => (eliminated ? `Bot ${index + 1}` : null))
+      .map((eliminated, i) => (eliminated ? `Bot ${i + 1}` : null))
       .filter((name): name is string => name !== null),
+    ...newlyEliminatedNames,
   ];
 
-  if (playerEliminated && !previousEliminations.playerEliminated) {
-    eliminatedPlayers.push(playerName);
-  }
-  botEliminated.forEach((eliminated, index) => {
-    if (eliminated && !previousEliminations.botEliminated[index]) {
-      eliminatedPlayers.push(`Bot ${index + 1}`);
-    }
-  });
-
-  const remainingPlayers =
-    (playerEliminated ? 0 : 1) +
-    botEliminated.filter((eliminated) => !eliminated).length;
-
-  let gameWinner: string | null = null;
-  
-  if (remainingPlayers === 1) {
-    if (!playerEliminated) {
-      gameWinner = playerName;
-    } else {
-      const activeBotIndex = botEliminated.findIndex((eliminated) => !eliminated);
-      if (activeBotIndex >= 0) gameWinner = `Bot ${activeBotIndex + 1}`;
-    }
-  } else if (remainingPlayers === 0) {
-    const candidates: Array<{ name: string; score: number }> = [];
-    if (!previousEliminations.playerEliminated) {
-      candidates.push({ name: playerName, score: scores[playerName] ?? 0 });
-    }
-    botEliminated.forEach((eliminated, index) => {
-      if (!eliminated && !previousEliminations.botEliminated[index]) {
-        candidates.push({ name: `Bot ${index + 1}`, score: scores[`Bot ${index + 1}`] ?? 0 });
-      }
-    });
-
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => a.score - b.score);
-      gameWinner = candidates[0].name;
-    }
-  }
+  const remaining = active.filter((entry) => !eliminatedNow.includes(entry));
+  const gameWinner = remaining.length === 1 ? remaining[0].name : null;
 
   return {
     playerEliminated,
     botEliminated,
     eliminatedPlayers,
-    remainingPlayers,
+    remainingPlayers: remaining.length,
     gameWinner,
   };
 }
@@ -218,7 +218,7 @@ export function nextTurn(
   currentTurn: PlayerRef,
   botCount: number,
   playerEliminated = false,
-  botEliminated: boolean[] = []
+  botEliminated: boolean[] = [],
 ): PlayerRef {
   let candidate: PlayerRef =
     currentTurn === 'player'
@@ -248,16 +248,17 @@ export function playCard(state: GameState, player: PlayerRef, card: Card): GameS
   if (!hand?.some((c) => c.id === card.id)) return state;
   if (!checkValidMove(state, card)) return state;
 
-  const updatedPlayerHand = player === 'player' ? hand.filter((c) => c.id !== card.id) : state.playerHand;
-  const updatedBotHands = state.botHands.map((botHand, i) => 
-    i === player ? botHand.filter((c) => c.id !== card.id) : botHand
+  let updatedPlayerHand =
+    player === 'player' ? hand.filter((c) => c.id !== card.id) : state.playerHand;
+  let updatedBotHands = state.botHands.map((botHand, i) =>
+    i === player ? botHand.filter((c) => c.id !== card.id) : botHand,
   );
 
   const isSevenHearts = card.suit === 'hearts' && card.value === '7';
-  
+
   let pendingPenalty: PendingPenalty = null;
   let penaltyAmount = 0;
-  let namedSuit = null;
+  const namedSuit: string | null = null; // Jack: the UI / bot chooses the suit afterwards
 
   if (card.value === '2') {
     pendingPenalty = 'draw2';
@@ -267,28 +268,43 @@ export function playCard(state: GameState, player: PlayerRef, card: Card): GameS
     penaltyAmount = 5;
   } else if (card.value === 'A' && state.pendingPenalty === 'draw5') {
     pendingPenalty = 'draw5';
-    penaltyAmount = 5; // Does not grow
+    penaltyAmount = 5; // flat, does not grow
   } else if (card.value === '8') {
     pendingPenalty = 'skip';
     penaltyAmount = 0;
-  } else if (card.value === 'J') {
-    namedSuit = null; 
   }
 
   const remainingHand = player === 'player' ? updatedPlayerHand : updatedBotHands[player];
-  const isHandEmpty = remainingHand.length === 0;
-  
-  // Round ends immediately if 7H is played or hand is empty.
-  // Note: If final card is 2 or A♠, the next player still draws the penalty (handled in UI before scoring)
-  const roundWinner = (isSevenHearts || isHandEmpty)
-    ? (player === 'player' ? 'Player' : `Bot ${player + 1}`) 
-    : null;
+  const roundWinner =
+    isSevenHearts || remainingHand.length === 0
+      ? player === 'player'
+        ? 'Player'
+        : `Bot ${player + 1}`
+      : null;
 
   let next = nextTurn(player, state.botCount, state.playerEliminated, state.botEliminated);
+  let drawPile = state.drawPile;
+  let discardPile = [...state.discardPile, card];
+  let lastAutoSkip: string | undefined;
 
-  if (pendingPenalty === 'skip' && !roundWinner) {
+  if (roundWinner) {
+    // Last card was a 2 / A: the next player still draws the penalty before scoring.
+    if ((pendingPenalty === 'draw2' || pendingPenalty === 'draw5') && penaltyAmount > 0) {
+      const taken = takeCards(drawPile, discardPile, penaltyAmount);
+      drawPile = taken.drawPile;
+      discardPile = taken.discardPile;
+      if (next === 'player') {
+        updatedPlayerHand = [...updatedPlayerHand, ...taken.cards];
+      } else {
+        updatedBotHands = updatedBotHands.map((botHand, i) =>
+          i === next ? [...botHand, ...taken.cards] : botHand,
+        );
+      }
+    }
+  } else if (pendingPenalty === 'skip') {
     const nextHand = next === 'player' ? updatedPlayerHand : updatedBotHands[next];
     if (!nextHand.some((c) => c.value === '8')) {
+      lastAutoSkip = refName(next);
       next = nextTurn(next, state.botCount, state.playerEliminated, state.botEliminated);
       pendingPenalty = null;
     }
@@ -298,50 +314,50 @@ export function playCard(state: GameState, player: PlayerRef, card: Card): GameS
     ...state,
     playerHand: updatedPlayerHand,
     botHands: updatedBotHands,
-    discardPile: [...state.discardPile, card],
+    discardPile,
+    drawPile,
     currentTurn: roundWinner ? player : next,
     pendingPenalty: roundWinner ? null : pendingPenalty,
     penaltyAmount: roundWinner ? 0 : penaltyAmount,
     namedSuit: roundWinner ? null : namedSuit,
     roundWinner,
+    turnCounter: state.turnCounter + 1,
+    lastAutoSkip,
   };
 }
 
+/** Number of cards the current player would draw right now. */
 export function getDrawAmount(state: GameState): number {
-  const owner = state.currentTurn === 'player' ? 'player' : `Bot ${state.currentTurn + 1}`;
-  const ownerPile = state.drawPiles?.[owner] ?? state.drawPile;
-  const requestedAmount = state.pendingPenalty ? state.penaltyAmount : 1;
-  return Math.min(requestedAmount, ownerPile.length);
+  const requested = state.pendingPenalty ? state.penaltyAmount : 1;
+  const available = state.drawPile.length + Math.max(0, state.discardPile.length - 1);
+  return Math.min(requested, available);
 }
 
-export function drawCard(state: GameState, player: PlayerRef): GameState {
-  const owner = player === 'player' ? 'player' : `Bot ${player + 1}`;
-  const ownerPile = state.drawPiles?.[owner] ?? state.drawPile;
-  if (state.roundWinner || player !== state.currentTurn || ownerPile.length === 0) return state;
+export function drawCard(state: GameState, player: PlayerRef, amount?: number): GameState {
+  if (state.roundWinner || player !== state.currentTurn) return state;
 
-  const drawAmount = getDrawAmount(state);
-  const cardsToDraw = ownerPile.slice(0, drawAmount);
-  const remainingOwnerPile = ownerPile.slice(cardsToDraw.length);
-  const drawPiles = { ...(state.drawPiles ?? {}), [owner]: remainingOwnerPile };
+  const requested = amount ?? getDrawAmount(state);
+  const taken = takeCards(state.drawPile, state.discardPile, requested);
 
-  const updatedPlayerHand = player === 'player' ? [...state.playerHand, ...cardsToDraw] : state.playerHand;
-  const updatedBotHands = state.botHands.map((botHand, i) => 
-    i === player ? [...botHand, ...cardsToDraw] : botHand
+  const updatedPlayerHand =
+    player === 'player' ? [...state.playerHand, ...taken.cards] : state.playerHand;
+  const updatedBotHands = state.botHands.map((botHand, i) =>
+    i === player ? [...botHand, ...taken.cards] : botHand,
   );
 
   const next = nextTurn(player, state.botCount, state.playerEliminated, state.botEliminated);
-  const nextOwner = next === 'player' ? 'player' : `Bot ${next + 1}`;
-  const nextDrawPile = drawPiles[nextOwner] ?? [];
 
   return {
     ...state,
     playerHand: updatedPlayerHand,
     botHands: updatedBotHands,
-    drawPile: nextDrawPile,
-    drawPiles,
+    drawPile: taken.drawPile,
+    discardPile: taken.discardPile,
     currentTurn: next,
     pendingPenalty: null,
     penaltyAmount: 0,
-    namedSuit: null,
+    // namedSuit intentionally persists: only a played card clears a Jack demand.
+    turnCounter: state.turnCounter + 1,
+    lastAutoSkip: undefined,
   };
 }

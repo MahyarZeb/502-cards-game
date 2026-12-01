@@ -14,6 +14,17 @@ export default function HomeScreen() {
   const router = useRouter();
   const [playerName, setPlayerName] = useState('Player');
   const [botCount, setBotCount] = useState(2);
+  const [nameError, setNameError] = useState<string | null>(null);
+
+  const startMatch = () => {
+    const name = playerName.trim();
+    if (!name || /^Bot\s*\d+$/i.test(name)) {
+      setNameError('Please choose a different name (not empty, not "Bot 1"). Try "Player".');
+      return;
+    }
+    setNameError(null);
+    router.push({ pathname: '/game', params: { name, bots: String(botCount) } });
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -32,12 +43,16 @@ export default function HomeScreen() {
             <Text style={styles.fieldLabel}>Player name</Text>
             <TextInput
               value={playerName}
-              onChangeText={setPlayerName}
+              onChangeText={(text) => {
+                setPlayerName(text);
+                if (nameError) setNameError(null);
+              }}
               style={styles.input}
               placeholder="Player"
               placeholderTextColor="#9AA9BC"
               maxLength={24}
             />
+            {nameError && <Text style={styles.errorText}>{nameError}</Text>}
           </View>
 
           <View style={styles.field}>
@@ -67,15 +82,8 @@ export default function HomeScreen() {
 
           <Pressable
             style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-            onPress={() =>
-              router.push({
-                pathname: '/game',
-                params: {
-                  name: playerName.trim() || 'Player',
-                  bots: String(botCount),
-                },
-              })
-            }
+            onPress={startMatch}
+
           >
             <Text style={styles.buttonText}>Play vs AI</Text>
           </Pressable>
@@ -173,6 +181,7 @@ const styles = StyleSheet.create({
   },
   historyButton: { backgroundColor: '#1675A8' },
   rulesButton: { backgroundColor: '#FFD84D' },
+  errorText: { color: '#FF98AE', fontSize: 13, marginTop: 8 },
   pressed: { opacity: 0.82, transform: [{ scale: 0.98 }] },
   buttonText: { color: '#071A2E', fontSize: 18, fontWeight: '900' },
 });
